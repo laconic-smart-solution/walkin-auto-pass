@@ -1850,6 +1850,16 @@ class ExclusiveHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+def can_open_browser() -> bool:
+    """Open a browser only on a desktop session. On a headless Linux server (systemd) Python's
+    webbrowser could start a text browser on the console, so skip it there. PMS_NO_BROWSER=1 forces off."""
+    if os.environ.get("PMS_NO_BROWSER"):
+        return False
+    if os.name == "nt":
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 if __name__ == "__main__":
     port = int(CFG.get("server_port", 8095))
     # Bind first: if another copy is already running, stop here before it polls the
@@ -1858,9 +1868,10 @@ if __name__ == "__main__":
         server = ExclusiveHTTPServer(("0.0.0.0", port), Handler)
     except OSError as exc:
         print(f"PMS Walk-in Auto Pass is already running (port {port} in use: {exc}).")
-        print(f"Opening the existing console: http://localhost:{port}")
-        webbrowser.open(f"http://localhost:{port}")
-        time.sleep(8)
+        if can_open_browser():
+            print(f"Opening the existing console: http://localhost:{port}")
+            webbrowser.open(f"http://localhost:{port}")
+            time.sleep(8)
         sys.exit(1)
     threading.Thread(target=senseface_poller, daemon=True).start()
     threading.Thread(target=expiry_worker, daemon=True).start()
@@ -1871,5 +1882,6 @@ if __name__ == "__main__":
     print(f"Admin Token (login from other devices / PMS webhook Bearer): {ADMIN_TOKEN}")
     print(f"ADMS /iclock/* allowed from: {', '.join(sorted(ADMS_ALLOWED_IPS))}")
     open_path = "/" if TRUST_LOCALHOST else "/login"
-    threading.Timer(1.2, lambda: webbrowser.open(f"http://localhost:{port}{open_path}")).start()
+    if can_open_browser():
+        threading.Timer(1.2, lambda: webbrowser.open(f"http://localhost:{port}{open_path}")).start()
     server.serve_forever()

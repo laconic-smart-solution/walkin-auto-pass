@@ -1,0 +1,27 @@
+[Unit]
+Description=PMS Walk-in Auto Pass (ZenicHub front desk)
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target
+
+[Service]
+Type=simple
+User=pms
+Group=pms
+WorkingDirectory=/opt/pms-walkin
+Environment=PYTHONUNBUFFERED=1
+Environment=PMS_NO_BROWSER=1
+Environment=OMP_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1
+ExecStart=/opt/pms-walkin/.venv/bin/python /opt/pms-walkin/app.py
+Restart=always
+RestartSec=5
+
+# Hardening: the app only needs to write inside its own folder.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/pms-walkin
+
+[Install]
+WantedBy=multi-user.target
