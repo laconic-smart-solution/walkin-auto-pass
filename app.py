@@ -605,6 +605,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .btn-danger { background:rgba(239,68,68,0.18); color:#fca5a5; border:1px solid rgba(239,68,68,0.4); }
   .btn-ghost { background:rgba(51,65,85,0.7); color:var(--text); border:1px solid var(--border); }
   .btn-xs { padding:4px 8px; font-size:.75rem; border-radius:6px; }
+  .pager { display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:8px; font-size:.75rem; color:var(--muted); }
+  .pager:empty { display:none; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   input, select {
     background:#0f172a; border:1px solid var(--border); color:var(--text);
@@ -734,7 +736,13 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <h2>🎫 Walk-in Day Pass Auto-PIN &amp; Face</h2>
+      <h2>🎫 Walk-in Day Pass Auto-PIN &amp; Face
+        <select id="pass-filter" style="padding:4px 8px;font-size:.78rem;" onchange="pages.passes=0; rerender('passes')" title="Which passes to list">
+          <option value="active" selected>Active</option>
+          <option value="removed">Removed</option>
+          <option value="all">All</option>
+        </select>
+      </h2>
       <div class="row" style="margin-bottom:8px;">
         <input id="guest-name" class="grow" placeholder="Guest Name (e.g. Walk-in John)">
         <button id="push-btn" class="btn btn-primary" onclick="createPass()">Generate &amp; Push</button>
@@ -745,6 +753,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <thead><tr><th>Guest</th><th>ID</th><th>PIN</th><th>Type</th><th>Actions</th></tr></thead>
         <tbody id="pass-tbody"></tbody>
       </table>
+      <div id="pass-tbody-pager" class="pager"></div>
     </div>
 
     <div class="card">
@@ -753,6 +762,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <thead><tr><th>Time</th><th>Name</th><th>Method</th></tr></thead>
         <tbody id="events-tbody"></tbody>
       </table>
+      <div id="events-tbody-pager" class="pager"></div>
     </div>
 
     <div class="card">
@@ -762,6 +772,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <thead><tr><th>Time</th><th>From</th><th>Sec</th><th>Result</th></tr></thead>
         <tbody id="unlocks-tbody"></tbody>
       </table>
+      <div id="unlocks-tbody-pager" class="pager"></div>
     </div>
   </div>
 </div>
@@ -997,14 +1008,14 @@ async function refresh() {
       document.getElementById('sound-profile').value = d.sound_profile;
     }
 
-    document.getElementById('events-tbody').innerHTML = (d.senseface.recent_events || []).slice(0, 8).map(e =>
+    renderPaged('events', 'events-tbody', d.senseface.recent_events || [], 3, 'No recent events', e =>
       `<tr><td>${esc(e.timestamp)}</td><td>${esc(e.name)}</td><td><span class="pill">${esc(e.method)}</span></td></tr>`
-    ).join('') || '<tr><td colspan="3" class="small">No recent events</td></tr>';
+    );
 
-    document.getElementById('unlocks-tbody').innerHTML = (d.unlocks || []).map(u =>
+    renderPaged('unlocks', 'unlocks-tbody', d.unlocks || [], 4, 'No system unlocks yet', u =>
       `<tr><td>${esc(u.time)}</td><td>${esc(u.client)}</td><td>${esc(u.duration_sec)}</td>` +
       `<td><span class="pill" title="${esc(u.message)}">${u.ok ? 'OK' : 'FAILED'}</span></td></tr>`
-    ).join('') || '<tr><td colspan="4" class="small">No system unlocks yet</td></tr>';
+    );
 
     const alerts = d.alerts || [];
     const active = alerts.find(a => !a.acknowledged);
@@ -1035,7 +1046,20 @@ async function refresh() {
       `<tr><td>${esc(a.timestamp)}</td><td>${esc(a.source)}</td><td>${esc(a.message)}</td><td>${a.snapshot ? `<a href="/alerts/${esc(encodeURIComponent(a.snapshot))}" target="_blank" rel="noopener" style="color:var(--accent)">View</a>` : '-'}</td></tr>`
     ).join('') || '<tr><td colspan="4" class="small">No alerts yet</td></tr>';
 
-    document.getElementById('pass-tbody').innerHTML = (d.passes || []).slice(0, 8).map(p =>
+    lastPasses = d.passes || [];
+    renderPasses();
+  } catch (e) {}
+}
+
+let lastPasses = [];
+function renderPasses() {
+  const filter = document.getElementById('pass-filter').value;
+  const list = lastPasses.filter(p => filter === 'all' || (filter === 'removed' ? p.removed : !p.removed));
+  const nActive = lastPasses.filter(p => !p.removed).length;
+  const sel = document.getElementById('pass-filter');
+  sel.options[0].text = `Active (${nActive})`; sel.options[1].text = `Removed (${lastPasses.length - nActive})`; sel.options[2].text = `All (${lastPasses.length})`;
+  const empty = filter === 'removed' ? 'No removed passes' : (filter === 'active' ? 'No active passes' : 'No walk-in passes created');
+    renderPaged('passes', 'pass-tbody', list, 5, empty, p =>
       `<tr>
         <td>${esc(p.name)}${p.removed ? ' <span class="small">(Removed)</span>' : (p.expired ? ' <span class="small" title="Expired: removing from device…">(Exp, removing…)</span>' : '')}</td>
         <td><b>${esc(p.user_id || p.uid || '-')}</b></td>
@@ -1046,8 +1070,34 @@ async function refresh() {
           ${(!p.removed && p.user_id) ? `<button class="btn btn-danger btn-xs" data-user-id="${esc(p.user_id)}" onclick="deletePass(this.dataset.userId)">Del</button>` : ''}
         </td>
       </tr>`
-    ).join('') || '<tr><td colspan="5" class="small">No walk-in passes created</td></tr>';
-  } catch (e) {}
+    );
+}
+
+// Client-side pagination for the dashboard lists (5 rows per page). The page is kept across refreshes.
+const PAGE_SIZE = 5;
+const pages = {};
+const pagedArgs = {};
+function renderPaged(key, tbodyId, items, colspan, emptyMsg, rowFn) {
+  pagedArgs[key] = [key, tbodyId, items, colspan, emptyMsg, rowFn];
+  const nPages = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  const page = Math.min(Math.max(pages[key] || 0, 0), nPages - 1);
+  pages[key] = page;
+  document.getElementById(tbodyId).innerHTML =
+    items.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(rowFn).join('') ||
+    `<tr><td colspan="${colspan}" class="small">${esc(emptyMsg)}</td></tr>`;
+  const pager = document.getElementById(tbodyId + '-pager');
+  pager.innerHTML = nPages <= 1 ? '' :
+    `<button class="btn btn-ghost btn-xs" ${page === 0 ? 'disabled' : ''} onclick="goPage('${key}', -1)">‹ Prev</button>` +
+    `<span>Page ${page + 1} / ${nPages} · ${items.length} total</span>` +
+    `<button class="btn btn-ghost btn-xs" ${page >= nPages - 1 ? 'disabled' : ''} onclick="goPage('${key}', 1)">Next ›</button>`;
+}
+function goPage(key, delta) {
+  pages[key] = (pages[key] || 0) + delta;
+  rerender(key);
+}
+function rerender(key) {
+  if (key === 'passes') { renderPasses(); return; }
+  if (pagedArgs[key]) renderPaged(...pagedArgs[key]);
 }
 
 function copyPass(id, pin) {
@@ -1385,7 +1435,7 @@ class Handler(BaseHTTPRequestHandler):
                 "cctv": dict(watcher.get_status(), rtsp_url=re.sub(r"//[^/@]*@", "//***@", watcher.get_status().get("rtsp_url", ""))),
                 "alerts": dispatcher.get_history(),
                 "passes": passes,
-                "unlocks": recent_unlocks(10),
+                "unlocks": recent_unlocks(50),
                 "adms": adms.get_status(),
                 "sip_running": sip_listener.running,
                 "sound_profile": CFG["alerts"].get("sound_profile", "hotel_bell"),

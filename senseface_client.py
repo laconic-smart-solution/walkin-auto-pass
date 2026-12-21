@@ -75,7 +75,7 @@ class SenseFaceClient:
             )
             return zk.connect()
 
-    def refresh_status(self, max_events: int = 15) -> dict:
+    def refresh_status(self, max_events: int = 50) -> dict:
         """Poll SenseFace 3A for device info and recent access events.
 
         Incremental: the full user list / attendance log is only downloaded when the device's
@@ -202,7 +202,7 @@ class SenseFaceClient:
             self._note_event(event, self.clock_offset_sec)
             events = [event] + [e for e in self.last_status.get("recent_events", [])
                                 if not (e.get("timestamp") == timestamp and e.get("user_id") == str(user_id))]
-            self.last_status["recent_events"] = events[:15]
+            self.last_status["recent_events"] = events[:50]
             self.last_status["latest_event"] = events[0]
 
     def note_remote_unlock(self):
