@@ -1,0 +1,4 @@
+opencv-python-headless>=4.8
+pyzk==0.9
+requests>=2.31
+numpy>=1.26

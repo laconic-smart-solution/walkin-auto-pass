@@ -15,6 +15,34 @@
 
 ---
 
+## 1b. Ubuntu Server Deployment (systemd)
+Runs from Python source as a background service, no EXE. Tested on Ubuntu 24.04 (Python 3.12); Ubuntu 22.04 (Python 3.10) also works.
+
+1. Wired LAN on the `192.168.23.x` subnet with a fixed IP (DHCP reservation), e.g. `192.168.23.50`.
+2. Get the code and install:
+   ```bash
+   git clone https://github.com/laconic-smart-solution/walkin-auto-pass.git
+   cd walkin-auto-pass
+   sudo bash deploy/install_ubuntu.sh 192.168.23.0/24 192.168.23.121
+   ```
+   The script installs Python packages in a venv, creates the `pms` service user, copies the code to `/opt/pms-walkin`, installs and starts the `pms-walkin` systemd service (auto-start on boot, restart on crash), adds `ufw` rules (TCP `8095` from the LAN, UDP `5060` from the SenseFace) and turns NTP on.
+3. **Only one server may run.** Stop the Windows app and remove its startup shortcut first.
+4. Move the data from the old PC into `/opt/pms-walkin/`: `config.json`, `day_passes.json`, `adms_queue.json`, `unlock_log.json` (and `alerts/` for snapshot history). Then:
+   ```bash
+   sudo chown -R pms:pms /opt/pms-walkin && sudo chmod 600 /opt/pms-walkin/config.json
+   sudo systemctl restart pms-walkin
+   ```
+5. Open `http://<server-IP>:8095` from the front-desk browser and log in with `security.admin_token` from `config.json`. Alert sounds play in the browser (click the page once so the browser allows sound).
+6. Point the SenseFace ADMS server address and SIP target to the server IP.
+
+Operations:
+- Logs: `journalctl -u pms-walkin -f` (the admin token is printed at start, so keep journal access to admins).
+- Update: `git pull` in the checkout, then run `sudo bash deploy/install_ubuntu.sh` again (data files are kept).
+- The dashboard **Stop** button exits the process; systemd starts it again after 5 s.
+- The server itself plays no sound. Optional: `sudo apt install espeak-ng alsa-utils` on a machine with speakers enables the voice message and `custom_sound_path` WAV playback.
+
+---
+
 ## 2. SenseFace 3A (`192.168.23.121`) Device Configuration
 
 ### A. Walk-in Keypad PIN Entry

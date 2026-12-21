@@ -1,11 +1,16 @@
 """Multi-channel alert dispatcher with musical alert profiles & repeat-until-ack."""
 import os
+import shutil
 import subprocess
 import threading
 import time
-import winsound
 from datetime import datetime
 import requests
+
+try:  # Windows only: local beep / WAV playback on the server PC.
+    import winsound
+except ImportError:  # Linux / macOS server: no local sound; staff browsers play the chime.
+    winsound = None
 
 
 MELODIES = {
@@ -131,15 +136,26 @@ class AlertDispatcher:
             if profile == "mute":
                 return
 
-            if custom_wav and os.path.isfile(custom_wav) and custom_wav.lower().endswith(".wav"):
-                winsound.PlaySound(custom_wav, winsound.SND_FILENAME)
-            else:
-                notes = MELODIES.get(profile, MELODIES["hotel_bell"])
-                for freq, dur in notes:
-                    winsound.Beep(freq, dur)
+            if winsound is not None:
+                if custom_wav and os.path.isfile(custom_wav) and custom_wav.lower().endswith(".wav"):
+                    winsound.PlaySound(custom_wav, winsound.SND_FILENAME)
+                else:
+                    notes = MELODIES.get(profile, MELODIES["hotel_bell"])
+                    for freq, dur in notes:
+                        winsound.Beep(freq, dur)
+            elif custom_wav and os.path.isfile(custom_wav) and shutil.which("aplay"):
+                # Linux with a sound card: play the custom WAV if ALSA's aplay is installed.
+                subprocess.Popen(["aplay", "-q", custom_wav], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
             if speak:
                 voice_msg = str(self.cfg.get("voice_message") or "Welcome alert! A guest is waiting at the entrance.")[:200]
+                if os.name != "nt":
+                    # Linux: speak with espeak-ng / espeak when installed (message passed as one argv item,
+                    # never through a shell). On a headless server without either, this is skipped.
+                    tts = shutil.which("espeak-ng") or shutil.which("espeak")
+                    if tts:
+                        subprocess.Popen([tts, "--", voice_msg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return
                 # The message is passed via an environment variable, never spliced into the
                 # command text, so quotes or other characters in it cannot run PowerShell code.
                 ps_cmd = (
