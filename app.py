@@ -607,6 +607,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .btn-xs { padding:4px 8px; font-size:.75rem; border-radius:6px; }
   .pager { display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:8px; font-size:.75rem; color:var(--muted); }
   .pager:empty { display:none; }
+  input.search { padding:5px 10px; font-size:.78rem; width:170px; min-width:0; }
   input.invalid { border-color:#ef4444 !important; box-shadow:0 0 0 2px rgba(239,68,68,.35); }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   input, select {
@@ -752,7 +753,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
       <div id="name-err" class="small" style="color:#f87171;"></div>
       <div id="pin-result" class="small"></div>
-      <div class="small" style="margin-top:4px;">On SenseFace 3A keypad: Enter <b>ID</b> → OK → Enter <b>PIN</b> → OK</div>
+      <div class="row" style="margin-top:4px;justify-content:space-between;gap:8px;">
+        <div class="small">On SenseFace 3A keypad: Enter <b>ID</b> → OK → Enter <b>PIN</b> → OK</div>
+        <input id="pass-search" class="search" type="search" placeholder="🔍 Search name / ID" oninput="pages.passes=0; renderPasses()">
+      </div>
       <table style="margin-top:10px;">
         <thead><tr><th>Guest</th><th>ID</th><th>PIN</th><th>Type</th><th>Actions</th></tr></thead>
         <tbody id="pass-tbody"></tbody>
@@ -761,7 +765,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <h2>🪪 Recent Face / Door Events</h2>
+      <h2>🪪 Recent Face / Door Events
+        <span class="row" style="gap:6px;">
+          <input id="event-search" class="search" type="search" placeholder="🔍 Search name" oninput="pages.events=0; renderEvents()">
+          <select id="event-method" style="padding:4px 8px;font-size:.78rem;" onchange="pages.events=0; renderEvents()" title="Filter by method">
+            <option value="">All methods</option>
+          </select>
+        </span>
+      </h2>
       <table>
         <thead><tr><th>Time</th><th>Name</th><th>Method</th></tr></thead>
         <tbody id="events-tbody"></tbody>
@@ -1012,9 +1023,8 @@ async function refresh() {
       document.getElementById('sound-profile').value = d.sound_profile;
     }
 
-    renderPaged('events', 'events-tbody', d.senseface.recent_events || [], 3, 'No recent events', e =>
-      `<tr><td>${esc(e.timestamp)}</td><td>${esc(e.name)}</td><td><span class="pill">${esc(e.method)}</span></td></tr>`
-    );
+    lastEvents = d.senseface.recent_events || [];
+    renderEvents();
 
     renderPaged('unlocks', 'unlocks-tbody', d.unlocks || [], 4, 'No system unlocks yet', u =>
       `<tr><td>${esc(u.time)}</td><td>${esc(u.client)}</td><td>${esc(u.duration_sec)}</td>` +
@@ -1055,14 +1065,38 @@ async function refresh() {
   } catch (e) {}
 }
 
+let lastEvents = [];
+function renderEvents() {
+  // Method dropdown lists the methods seen in the data; keep the current choice across refreshes.
+  const sel = document.getElementById('event-method');
+  const methods = [...new Set(lastEvents.map(e => e.method).filter(Boolean))].sort();
+  const known = [...sel.options].slice(1).map(o => o.value);
+  if (methods.join('|') !== known.join('|')) {
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">All methods</option>' + methods.map(m => `<option value="${esc(m)}">${esc(m)}</option>`).join('');
+    sel.value = methods.includes(cur) ? cur : '';
+  }
+  const q = document.getElementById('event-search').value.trim().toLowerCase();
+  const m = sel.value;
+  const list = lastEvents.filter(e =>
+    (!m || e.method === m) &&
+    (!q || String(e.name || '').toLowerCase().includes(q) || String(e.user_id || '').includes(q)));
+  renderPaged('events', 'events-tbody', list, 3, (q || m) ? 'No matching events' : 'No recent events', e =>
+    `<tr><td>${esc(e.timestamp)}</td><td>${esc(e.name)}</td><td><span class="pill">${esc(e.method)}</span></td></tr>`
+  );
+}
+
 let lastPasses = [];
 function renderPasses() {
   const filter = document.getElementById('pass-filter').value;
-  const list = lastPasses.filter(p => filter === 'all' || (filter === 'removed' ? p.removed : !p.removed));
+  const q = document.getElementById('pass-search').value.trim().toLowerCase();
+  const list = lastPasses.filter(p =>
+    (filter === 'all' || (filter === 'removed' ? p.removed : !p.removed)) &&
+    (!q || String(p.name || '').toLowerCase().includes(q) || String(p.user_id || p.uid || '').includes(q)));
   const nActive = lastPasses.filter(p => !p.removed).length;
   const sel = document.getElementById('pass-filter');
   sel.options[0].text = `Active (${nActive})`; sel.options[1].text = `Archived (${lastPasses.length - nActive})`; sel.options[2].text = `All (${lastPasses.length})`;
-  const empty = filter === 'removed' ? 'No archived passes' : (filter === 'active' ? 'No active passes' : 'No walk-in passes created');
+  const empty = q ? 'No matching passes' : filter === 'removed' ? 'No archived passes' : (filter === 'active' ? 'No active passes' : 'No walk-in passes created');
     renderPaged('passes', 'pass-tbody', list, 5, empty, p =>
       `<tr>
         <td>${esc(p.name)}${p.removed ? ' <span class="small">(Archived)</span>' : (p.expired ? ' <span class="small" title="Expired: removing from device…">(Exp, removing…)</span>' : '')}</td>
