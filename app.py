@@ -213,6 +213,41 @@ def save_passes(items: list[dict]):
     os.replace(tmp_path, PASSES_PATH)
 
 
+# Double-click guards: a second request while one is running is rejected (409), not queued.
+UNLOCK_BUSY = threading.Lock()
+DAYPASS_BUSY = threading.Lock()
+UNLOCK_LOG_PATH = os.path.join(BASE_DIR, "unlock_log.json")
+UNLOCK_LOG_LOCK = threading.Lock()
+KEEP_UNLOCK_LOG = 500  # newest entries kept in unlock_log.json
+
+
+def load_unlock_log() -> list[dict]:
+    try:
+        with open(UNLOCK_LOG_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def append_unlock_log(entry: dict):
+    """Audit trail of every door unlock the system sends (newest first), written atomically."""
+    with UNLOCK_LOG_LOCK:
+        items = ([entry] + load_unlock_log())[:KEEP_UNLOCK_LOG]
+        tmp_path = UNLOCK_LOG_PATH + ".tmp"
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(items, f, indent=2)
+            os.replace(tmp_path, UNLOCK_LOG_PATH)
+        except OSError as exc:
+            print(f"[unlock-log] write failed: {exc}")
+
+
+def recent_unlocks(limit: int = 10) -> list[dict]:
+    with UNLOCK_LOG_LOCK:
+        return load_unlock_log()[:limit]
+
+
 def new_offline_user_id() -> str:
     """Keypad ID for a pass created while pyzk could not reach the device (user is created via ADMS).
     Uses the 90000-99999 range so it cannot clash with pyzk-created Day Pass IDs (9000-19999)."""
@@ -536,6 +571,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .ok .dot { background:#22c55e; box-shadow:0 0 8px #22c55e; }
   .err { color:#fca5a5; border-color:rgba(239,68,68,.45); }
   .err .dot { background:#ef4444; box-shadow:0 0 8px #ef4444; }
+  .btn:disabled, .btn.busy { opacity:.55; cursor:not-allowed; filter:grayscale(.3); }
+  .warn { color:#fcd34d; border-color:rgba(245,158,11,.45); }
+  .warn .dot { background:#f59e0b; box-shadow:0 0 8px #f59e0b; animation:blink 1s infinite; }
+  @keyframes blink { 50% { opacity:.25; } }
   .grid { display:grid; grid-template-columns:1.35fr 1fr; gap:16px; }
   @media(max-width:980px){ .grid { grid-template-columns:1fr; } }
   .card {
@@ -713,6 +752,15 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <table>
         <thead><tr><th>Time</th><th>Name</th><th>Method</th></tr></thead>
         <tbody id="events-tbody"></tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <h2>🔓 Recent System Unlocks</h2>
+      <div class="small">Door unlocks sent by this app (Unlock button). Face / PIN opens are in the list above.</div>
+      <table>
+        <thead><tr><th>Time</th><th>From</th><th>Sec</th><th>Result</th></tr></thead>
+        <tbody id="unlocks-tbody"></tbody>
       </table>
     </div>
   </div>
@@ -896,12 +944,27 @@ async function refresh() {
     const r = await fetch('/api/status');
     const d = await r.json();
 
+    const sf = d.senseface;
     const sfPill = document.getElementById('sf-pill');
-    sfPill.innerHTML = `<span class="dot"></span>${d.senseface.online ? `SenseFace 3A: Online (${esc(d.senseface.users_count)} users)` : 'SenseFace 3A: Offline'}`;
-    sfPill.className = 'pill ' + (d.senseface.online ? 'ok' : 'err');
-    document.getElementById('sf-meta').textContent = d.senseface.online
-      ? `IP: ${d.senseface.ip || ''} | Device Time: ${d.senseface.device_time}` + (d.senseface.clock_offset_sec != null && Math.abs(d.senseface.clock_offset_sec) > 5 ? ` (clock off by ${Math.round(d.senseface.clock_offset_sec)}s)` : '')
-      : `Error: ${d.senseface.error}`;
+    const sfMeta = document.getElementById('sf-meta');
+    const lastCheck = sf.checked_at ? String(sf.checked_at).slice(11) : '';
+    if (!sf.checked_at) {
+      // First device check still running (connect + user list can take 10 s or more).
+      sfPill.innerHTML = '<span class="dot"></span>SenseFace 3A: Connecting...';
+      sfPill.className = 'pill warn';
+      sfMeta.textContent = `⏳ Loading... connecting to SenseFace 3A${sf.ip ? ' at ' + sf.ip : ''}`;
+      sfMeta.style.color = '#fbbf24';
+    } else if (sf.online) {
+      sfPill.innerHTML = `<span class="dot"></span>SenseFace 3A: Online (${esc(sf.users_count)} users)`;
+      sfPill.className = 'pill ok';
+      sfMeta.textContent = `IP: ${sf.ip || ''} | Device Time: ${sf.device_time}` + (sf.clock_offset_sec != null && Math.abs(sf.clock_offset_sec) > 5 ? ` (clock off by ${Math.round(sf.clock_offset_sec)}s)` : '');
+      sfMeta.style.color = '';
+    } else {
+      sfPill.innerHTML = '<span class="dot"></span>SenseFace 3A: Offline';
+      sfPill.className = 'pill err';
+      sfMeta.textContent = `❌ Cannot reach SenseFace 3A${sf.ip ? ' (' + sf.ip + ')' : ''}: ${sf.error || 'unknown error'}` + (lastCheck ? ` — last try ${lastCheck}, retrying` : '');
+      sfMeta.style.color = '#f87171';
+    }
 
     const camPill = document.getElementById('cam-pill');
     camPill.innerHTML = `<span class="dot"></span>${d.cctv.connected ? `Entrance CCTV: Live (${esc(d.cctv.last_frame_at)})` : 'Entrance CCTV: Offline'}`;
@@ -937,6 +1000,11 @@ async function refresh() {
     document.getElementById('events-tbody').innerHTML = (d.senseface.recent_events || []).slice(0, 8).map(e =>
       `<tr><td>${esc(e.timestamp)}</td><td>${esc(e.name)}</td><td><span class="pill">${esc(e.method)}</span></td></tr>`
     ).join('') || '<tr><td colspan="3" class="small">No recent events</td></tr>';
+
+    document.getElementById('unlocks-tbody').innerHTML = (d.unlocks || []).map(u =>
+      `<tr><td>${esc(u.time)}</td><td>${esc(u.client)}</td><td>${esc(u.duration_sec)}</td>` +
+      `<td><span class="pill" title="${esc(u.message)}">${u.ok ? 'OK' : 'FAILED'}</span></td></tr>`
+    ).join('') || '<tr><td colspan="4" class="small">No system unlocks yet</td></tr>';
 
     const alerts = d.alerts || [];
     const active = alerts.find(a => !a.acknowledged);
@@ -987,46 +1055,103 @@ function copyPass(id, pin) {
   navigator.clipboard.writeText(txt).then(() => showToast('Copied ID & PIN!'));
 }
 
+// Double-click guard: one request per action at a time; the buttons stay disabled until it finishes.
+const busy = {};
+async function guarded(key, buttons, busyText, fn) {
+  if (busy[key]) return;
+  busy[key] = true;
+  const saved = buttons.map(b => [b, b.innerHTML]);
+  saved.forEach(([b]) => { b.disabled = true; b.classList.add('busy'); if (busyText) b.textContent = busyText; });
+  try {
+    await fn();
+  } catch (e) {
+    showToast('⚠️ Request failed: ' + (e && e.message ? e.message : e));
+  } finally {
+    saved.forEach(([b, html]) => { b.disabled = false; b.classList.remove('busy'); b.innerHTML = html; });
+    busy[key] = false;
+  }
+}
+
 async function deletePass(userId) {
+  if (busy['del-' + userId]) return;
   if (!confirm('Remove access for pass ID ' + userId + '?')) return;
-  const r = await fetch('/api/daypass/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({user_id: userId})});
-  const d = await r.json();
-  showToast(d.message || ('Removed pass ID ' + userId));
-  refresh();
+  const btns = [...document.querySelectorAll('button[data-user-id]')].filter(b => b.dataset.userId === String(userId));
+  await guarded('del-' + userId, btns, '...', async () => {
+    const r = await fetch('/api/daypass/delete', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({user_id: userId})});
+    const d = await r.json();
+    showToast(d.message || ('Removed pass ID ' + userId));
+    refresh();
+  });
 }
 
 async function syncClock() {
-  showToast('Syncing SenseFace 3A clock...');
-  const r = await fetch('/api/sync-time', {method:'POST'});
-  const d = await r.json();
-  showToast(d.message);
-  refresh();
+  const btns = [...document.querySelectorAll('button[onclick="syncClock()"]')];
+  await guarded('sync', btns, '⏳ Syncing...', async () => {
+    const r = await fetch('/api/sync-time', {method:'POST'});
+    const d = await r.json();
+    showToast(d.message);
+    refresh();
+  });
+}
+
+let unlockTimer = null;
+function showUnlockState(ok, sec, message) {
+  // The device relocks by itself after `sec` seconds; show that instead of leaving "unlocked" on screen.
+  const el = document.getElementById('unlock-msg');
+  if (unlockTimer) { clearInterval(unlockTimer); unlockTimer = null; }
+  if (!ok) { el.textContent = '⚠️ ' + message; el.style.color = '#f87171'; return Promise.resolve(); }
+  return new Promise(resolve => {
+    let left = sec;
+    const tick = () => {
+      if (left > 0) {
+        el.textContent = `🔓 Unlocked — auto-locks in ${left}s`;
+        el.style.color = '#fbbf24';
+        left -= 1;
+      } else {
+        clearInterval(unlockTimer); unlockTimer = null;
+        el.textContent = `🔒 Locked again (auto) at ${new Date().toLocaleTimeString()}`;
+        el.style.color = '#4ade80';
+        resolve();
+      }
+    };
+    tick();
+    unlockTimer = setInterval(tick, 1000);
+  });
 }
 
 async function unlockDoor(ack) {
-  const sec = parseInt(document.getElementById('unlock-sec').value || '3', 10);
-  const r = await fetch('/api/unlock', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({duration_sec: sec})});
-  const d = await r.json();
-  document.getElementById('unlock-msg').textContent = d.message;
-  if (ack) await ackAlerts();
-  showToast(d.message);
-  refresh();
+  const btns = [...document.querySelectorAll('.btn-unlock')];
+  // Buttons stay disabled while the device is working AND while the door is open (it relocks by itself).
+  await guarded('unlock', btns, '⏳ Unlocking...', async () => {
+    const sec = parseInt(document.getElementById('unlock-sec').value || '3', 10);
+    const el = document.getElementById('unlock-msg');
+    el.textContent = '⏳ Sending unlock to SenseFace 3A...'; el.style.color = '#fbbf24';
+    const r = await fetch('/api/unlock', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({duration_sec: sec})});
+    const d = await r.json();
+    if (ack) await ackAlerts();
+    showToast(d.message);
+    refresh();
+    btns.forEach(b => { if (d.ok) b.textContent = '🔓 Door open...'; });
+    await showUnlockState(d.ok, sec, d.message);
+  });
 }
 
 async function createPass() {
-  const name = document.getElementById('guest-name').value || 'WalkIn Guest';
   const btn = document.getElementById('push-btn');
-  btn.disabled = true; btn.textContent = 'Pushing...';
-  try {
+  await guarded('daypass', [btn], 'Pushing...', async () => {
+    const name = document.getElementById('guest-name').value || 'WalkIn Guest';
     const r = await fetch('/api/daypass', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
     const d = await r.json();
+    if (!r.ok) {
+      document.getElementById('pin-result').innerHTML = `<span style="color:#fca5a5;">⚠️ ${esc(d.error || 'Could not create Day Pass')}</span>`;
+      showToast(d.error || 'Could not create Day Pass');
+      return;
+    }
     document.getElementById('pin-result').innerHTML = `Guest <b>${esc(d.name)}</b> | ID: <span class="pin-box">${esc(d.user_id || d.uid)}</span> | PIN: <span class="pin-box">${esc(d.pin)}</span> ` + (d.synced ? '<span style="color:#4ade80;">(✅ Pushed to SenseFace 3A)</span>' : `<span style="color:#fca5a5;">(⚠️ Not synced now, queued via ADMS: ${esc(d.error || 'Offline')})</span>`);
     document.getElementById('guest-name').value = '';
     showToast(d.synced ? 'Walk-in Pass pushed!' : 'Saved locally (SenseFace offline)');
     refresh();
-  } finally {
-    btn.disabled = false; btn.textContent = 'Generate & Push';
-  }
+  });
 }
 
 async function testAlert() {
@@ -1260,6 +1385,7 @@ class Handler(BaseHTTPRequestHandler):
                 "cctv": dict(watcher.get_status(), rtsp_url=re.sub(r"//[^/@]*@", "//***@", watcher.get_status().get("rtsp_url", ""))),
                 "alerts": dispatcher.get_history(),
                 "passes": passes,
+                "unlocks": recent_unlocks(10),
                 "adms": adms.get_status(),
                 "sip_running": sip_listener.running,
                 "sound_profile": CFG["alerts"].get("sound_profile", "hotel_bell"),
@@ -1323,6 +1449,51 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
 
+    def _handle_unlock(self, data: dict):
+        dur = int(data.get("duration_sec") or sf_cfg.get("default_unlock_sec", 3))
+        ok, msg = senseface.unlock_door(duration_sec=dur)
+        if ok:
+            senseface.note_remote_unlock()
+        client = self.client_address[0]
+        entry = {
+            "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "client": "local PC" if self._is_loopback() else client,
+            "duration_sec": max(1, min(15, dur)),
+            "ok": ok,
+            "message": msg,
+        }
+        append_unlock_log(entry)
+        print(f"[unlock] {entry['time']} from {entry['client']} {entry['duration_sec']}s -> {'OK' if ok else 'FAIL'}: {msg}")
+        self._send_json(200 if ok else 502, {"ok": ok, "message": msg})
+
+    def _handle_daypass(self, data: dict):
+        guest_name = str(data.get("name") or "WalkIn Guest").strip()[:40] or "WalkIn Guest"
+        ok, info = senseface.create_day_pass_pin(guest_name, clean_pin(data.get("pin")))
+        now_dt = datetime.now()
+        start_s = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        end_s = (now_dt + timedelta(hours=clamp_hours(data.get("valid_hours")))).strftime("%Y-%m-%d %H:%M:%S")
+        user_id = str(info.get("user_id") or info.get("uid") or new_offline_user_id())
+        pin_code = str(info.get("pin"))
+        # pyzk cannot set a validity window, so also push USERINFO via ADMS with Start/EndDatetime.
+        # If the device was offline for pyzk, this ADMS command also creates the user once it checks in.
+        adms.queue_user_info(user_id, info.get("name") or guest_name, pin_code, start_s, end_s)
+        record = {
+            "name": info.get("name") or guest_name,
+            "pin": pin_code,
+            "uid": info.get("uid"),
+            "user_id": user_id,
+            "created_at": info.get("created_at") or start_s,
+            "expires_at": end_s,
+            "synced": ok,
+            "has_face": False,
+            "error": info.get("error", ""),
+        }
+        with PASSES_LOCK:
+            items = load_passes()
+            items.insert(0, record)
+            save_passes(items)
+        self._send_json(200, record)
+
     def do_POST(self):
         parsed = urlparse(self.path)
         qs = parse_qs(parsed.query)
@@ -1376,39 +1547,24 @@ class Handler(BaseHTTPRequestHandler):
                 "expires_in_min": ENROLL_LINK_TTL_SEC // 60,
             })
         elif parsed.path == "/api/unlock":
-            dur = int(data.get("duration_sec") or sf_cfg.get("default_unlock_sec", 3))
-            ok, msg = senseface.unlock_door(duration_sec=dur)
-            self._send_json(200 if ok else 502, {"ok": ok, "message": msg})
+            if not UNLOCK_BUSY.acquire(blocking=False):
+                self._send_json(409, {"ok": False, "busy": True, "message": "Unlock already in progress, please wait"})
+                return
+            try:
+                self._handle_unlock(data)
+            finally:
+                UNLOCK_BUSY.release()
         elif parsed.path == "/api/sync-time":
             ok, msg = senseface.sync_time()
             self._send_json(200 if ok else 502, {"ok": ok, "message": msg})
         elif parsed.path == "/api/daypass":
-            guest_name = str(data.get("name") or "WalkIn Guest").strip()[:40] or "WalkIn Guest"
-            ok, info = senseface.create_day_pass_pin(guest_name, clean_pin(data.get("pin")))
-            now_dt = datetime.now()
-            start_s = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-            end_s = (now_dt + timedelta(hours=clamp_hours(data.get("valid_hours")))).strftime("%Y-%m-%d %H:%M:%S")
-            user_id = str(info.get("user_id") or info.get("uid") or new_offline_user_id())
-            pin_code = str(info.get("pin"))
-            # pyzk cannot set a validity window, so also push USERINFO via ADMS with Start/EndDatetime.
-            # If the device was offline for pyzk, this ADMS command also creates the user once it checks in.
-            adms.queue_user_info(user_id, info.get("name") or guest_name, pin_code, start_s, end_s)
-            record = {
-                "name": info.get("name") or guest_name,
-                "pin": pin_code,
-                "uid": info.get("uid"),
-                "user_id": user_id,
-                "created_at": info.get("created_at") or start_s,
-                "expires_at": end_s,
-                "synced": ok,
-                "has_face": False,
-                "error": info.get("error", ""),
-            }
-            with PASSES_LOCK:
-                items = load_passes()
-                items.insert(0, record)
-                save_passes(items)
-            self._send_json(200, record)
+            if not DAYPASS_BUSY.acquire(blocking=False):
+                self._send_json(409, {"ok": False, "busy": True, "error": "Another Day Pass is being created, please wait"})
+                return
+            try:
+                self._handle_daypass(data)
+            finally:
+                DAYPASS_BUSY.release()
         elif parsed.path in ("/api/enroll", "/api/pms/webhook"):
             authed = self._auth_state()[0]
             guest_name = str(data.get("guest_name") or data.get("name") or "PMS Guest").strip()[:40] or "PMS Guest"

@@ -21,7 +21,7 @@
 - Always enter **2 steps** on the SenseFace 3A screen/keypad:
   1. Enter **User ID** (4–5 digits shown in Dashboard) → Press **OK**
   2. Enter **6-digit PIN** → Press **OK**
-- Users are created in **`group_id="1"`** (Default 24/7 Access Control Group).
+- Day Pass users get the lowest free internal `uid` and the default (empty) group, the same shape as users enrolled on the device. Verified 2026-12-21: a `uid` of 9000+ with `group_id="1"` made the keypad PIN fail.
 
 ### B. ADMS Cloud Server (Required for Phase 2 Phone Selfie `BIOPHOTO`)
 1. Open **`⚙️ Settings`** in the Dashboard to view the Front Desk PC's LAN IP (e.g. `192.168.23.149`).
@@ -71,6 +71,6 @@ Copy-Item config.json dist\config.json -Force
 | :--- | :--- | :--- |
 | Both SenseFace 3A & CCTV show `Offline (timed out)` | Host PC is on `192.168.0.x` or `192.168.7.x` instead of `192.168.23.x` | Connect PC to **`Zenichub_5Ghz`** (`192.168.23.x`) and check `ping 192.168.23.121`. |
 | `[WinError 10040]` on SenseFace 3A | UDP socket buffer overflow on large `get_attendance` replies | Fixed in `senseface_client.py` (uses TCP `force_udp=False` primary). |
-| Generated PIN doesn't open door | Typing 6-digit PIN without User ID, or user not in `group_id="1"` | Enter **ID → OK → PIN → OK**; ensure `group_id="1"` (included in current build). |
+| Generated PIN doesn't open door | Typing 6-digit PIN without User ID, or a pass made by a build before 2026-12-21 (large `uid`, group 1) | Enter **ID → OK → PIN → OK**; re-create old passes with the current build. |
 | False waiting alerts from corridor / indoor | Wide ROI capturing public hallway or glass reflection | Keep tight ROI `[0.42, 0.58, 0.72, 0.95]` & `min_person_height_ratio: 0.28`, or enable SenseFace 3A ONVIF. |
 | SenseFace 3A ONVIF shows `Open ports: 8554, 8000` but no video | ONVIF `:8000` returns `401 NotAuthorized` for default passwords | Check ONVIF username/password on SenseFace 3A device menu. |

@@ -75,6 +75,7 @@ Created automatically on first start from the old `rtsp_url` / `senseface_rtsp_u
 ### Runtime state files (next to the EXE)
 - `day_passes.json`: Day Passes. Active passes are never pruned; removed-pass history keeps the last 50.
 - `adms_queue.json`: pending / in-flight ADMS commands, so they survive a restart. A command is removed only after the device ACKs it with `Return=0`; with no ACK in 120 s or an error code it is re-sent (max 5 tries, then listed as failed in `/api/status` → `adms.last_failed`).
+- `unlock_log.json`: audit trail of every door unlock sent by this app (newest first, last 500): time, client (`local PC` or LAN IP), duration, ok, message. `/api/status` → `unlocks` returns the newest 10; the dashboard shows them under "Recent System Unlocks". A successful unlock also counts as door access for the CCTV waiting alert.
 
 ### Device clock
 The poller measures the SenseFace clock offset every 10 s (`senseface.clock_offset_sec` in `/api/status`) and auto-syncs the clock when it drifts more than 120 s (at most once per hour). "Door just opened" alert suppression uses PC time, so a wrong device clock no longer breaks it.
@@ -122,9 +123,9 @@ The poller measures the SenseFace clock offset every 10 s (`senseface.clock_offs
 | Method & Path | Body / Params | Response / Action |
 | :--- | :--- | :--- |
 | `GET /api/status` | — | Returns `senseface`, `cctv`, `alerts`, `passes`, `adms`, `sip_running`, `sound_profile` |
-| `POST /api/unlock` | `{"duration_sec": 3}` | Unlocks SenseFace 3A door relay (`3`, `5`, or `10` seconds) |
+| `POST /api/unlock` | `{"duration_sec": 3}` | Unlocks SenseFace 3A door relay (1-15 s, clamped). Every call is written to `unlock_log.json` |
 | `POST /api/sync-time` | — | Syncs SenseFace 3A device clock to current PC local time |
-| `POST /api/daypass` | `{"name": "Guest", "valid_hours": 12}` | Generates `user_id` + 6-digit `pin` (`group_id="1"`), pushes to SenseFace 3A via Port `4370`, and also queues ADMS `USERINFO` with `StartDatetime`/`EndDatetime`. If the device is offline the user gets an ID in `90000-99999` and is created via ADMS when the device checks in |
+| `POST /api/daypass` | `{"name": "Guest", "valid_hours": 12}` | Generates `user_id` + 6-digit `pin` (lowest free internal `uid`, default empty group, like users enrolled on the device), pushes to SenseFace 3A via Port `4370`, and also queues ADMS `USERINFO` with `StartDatetime`/`EndDatetime`. If the device is offline the user gets an ID in `90000-99999` and is created via ADMS when the device checks in |
 | `POST /api/daypass/delete` | `{"user_id": "9137"}` | Expires the pass and removes the user from SenseFace 3A (Port `4370` + ADMS delete). Only IDs in `day_passes.json` can be deleted. If the device is offline the pass stays pending and the expiry worker retries every minute. The pass is kept as "Removed" history (last 50) |
 | `POST /api/login` | `{"token": "..."}` | Sets the `pms_auth` HttpOnly cookie |
 | `POST /api/enroll-link` | — | Returns a one-time enrollment `url` (valid `enroll_link_ttl_min`) |
