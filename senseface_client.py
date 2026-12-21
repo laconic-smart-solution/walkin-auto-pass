@@ -1,5 +1,4 @@
 """ZKTeco SenseFace 3A client wrapper using pyzk (Port 4370)."""
-import random
 import secrets
 import threading
 import time
@@ -42,7 +41,8 @@ class SenseFaceClient:
         self._latest_event_key: str | None = None
         self.last_status = {
             "online": False,
-            "error": "Not checked yet",
+            "error": "",
+            "ip": ip,
             "device_name": "",
             "serial": "",
             "device_time": "",
@@ -75,7 +75,7 @@ class SenseFaceClient:
             )
             return zk.connect()
 
-    def refresh_status(self, max_events: int = 15) -> dict:
+    def refresh_status(self, max_events: int = 50) -> dict:
         """Poll SenseFace 3A for device info and recent access events.
 
         Incremental: the full user list / attendance log is only downloaded when the device's
@@ -202,8 +202,14 @@ class SenseFaceClient:
             self._note_event(event, self.clock_offset_sec)
             events = [event] + [e for e in self.last_status.get("recent_events", [])
                                 if not (e.get("timestamp") == timestamp and e.get("user_id") == str(user_id))]
-            self.last_status["recent_events"] = events[:15]
+            self.last_status["recent_events"] = events[:50]
             self.last_status["latest_event"] = events[0]
+
+    def note_remote_unlock(self):
+        """A successful remote unlock counts as door access, so the CCTV watcher does not
+        alert 'waiting without door unlock' right after staff opened the door."""
+        with self._state_lock:
+            self._last_access_pc_ts = time.time()
 
     def get_status(self) -> dict:
         with self._state_lock:
@@ -267,11 +273,20 @@ class SenseFaceClient:
                     except Exception:
                         pass
 
+    @staticmethod
+    def _next_free_uid(existing: list[dict]) -> int:
+        """Lowest unused internal uid (1-based), like the device's own user enrollment."""
+        used = {int(u["uid"]) for u in existing if str(u.get("uid", "")).isdigit() or isinstance(u.get("uid"), int)}
+        uid = 1
+        while uid in used:
+            uid += 1
+        if uid > 65000:
+            raise RuntimeError("No free user slot on device")
+        return uid
+
     def create_day_pass_pin(self, guest_name: str, pin: str | None = None) -> tuple[bool, dict]:
         """Create a temporary Day Pass user with a 6-digit PIN on SenseFace 3A."""
         pin_code = pin or f"{100000 + secrets.randbelow(900000)}"
-        uid_num = random.randint(9000, 9999)
-        user_id_str = str(uid_num)
         clean_name = (guest_name or "WalkIn Guest").strip()[:20]
 
         with self._lock:
@@ -279,17 +294,22 @@ class SenseFaceClient:
             try:
                 conn = self._connect()
                 existing = self._users_snapshot(conn)
-                used = {u["uid"] for u in existing} | {int(u["user_id"]) for u in existing if u["user_id"].isdigit()}
-                while uid_num in used:
-                    uid_num = random.randint(9000, 19999)
-                user_id_str = str(uid_num)
+                uid_num = self._next_free_uid(existing)
+                # Keypad ID the guest types: random 9000-19999, unique among device user IDs.
+                used_ids = {u["user_id"] for u in existing}
+                user_id_str = str(9000 + secrets.randbelow(11000))
+                while user_id_str in used_ids:
+                    user_id_str = str(9000 + secrets.randbelow(11000))
 
+                # Same record shape as users made on the device itself (verified on SenseFace 3A):
+                # a small internal uid and the default (empty) group. A large uid (9000+) or
+                # group "1" made the PIN fail at the keypad.
                 conn.set_user(
                     uid=uid_num,
                     name=clean_name,
                     privilege=const.USER_DEFAULT,
                     password=pin_code,
-                    group_id="1",
+                    group_id="",
                     user_id=user_id_str,
                 )
                 self._cache_add_user(uid_num, user_id_str, clean_name)

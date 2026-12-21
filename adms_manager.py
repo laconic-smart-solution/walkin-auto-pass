@@ -143,7 +143,7 @@ class ADMSManager:
         """Queue USERINFO only (PIN-only Day Pass) with the Day Pass validity window."""
         return self._enqueue(pin_id, lambda cid: (
             f"C:{cid}:DATA UPDATE USERINFO PIN={_clean_field(pin_id, 24)}\tName={_clean_field(name or 'WalkIn Guest', 24)}\t"
-            f"Pri=0\tPasswd={_clean_field(passwd, 8)}\tGrp=1\tStartDatetime={start_dt}\tEndDatetime={end_dt}"
+            f"Pri=0\tPasswd={_clean_field(passwd, 8)}\tStartDatetime={start_dt}\tEndDatetime={end_dt}"
         ))
 
     def queue_delete_user(self, pin_id: str) -> int:

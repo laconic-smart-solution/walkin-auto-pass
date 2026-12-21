@@ -16,3 +16,6 @@ adms_queue.json
 *.jpg
 *.png
 *.log
+unlock_log.json
+*.corrupt-*
+*.tmp

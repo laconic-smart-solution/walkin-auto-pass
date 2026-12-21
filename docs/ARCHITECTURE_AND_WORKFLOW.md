@@ -29,7 +29,7 @@ The **PMS Walk-in Auto Pass System** eliminates missed walk-in guests at the Zen
 | :--- | :--- |
 | `app.py` | HTTP server (`ThreadingHTTPServer` on port `8095`), Web Console UI, `/enroll` mobile page, `/iclock/*` ADMS endpoints, background `senseface_poller`, and `expiry_worker`. |
 | `cctv_watcher.py` | Connects to RTSP stream via `cv2.VideoCapture(CAP_FFMPEG)`, applies doorstep ROI & close-up contour filtering, renders MJPEG `/stream.mjpg`, and triggers waiting alerts. |
-| `senseface_client.py` | Thread-safe `pyzk` client (TCP primary, UDP fallback) for `refresh_status()`, `unlock_door()`, `sync_time()`, `create_day_pass_pin()` (`group_id="1"`), and `delete_user()`. |
+| `senseface_client.py` | Thread-safe `pyzk` client (TCP primary, UDP fallback) for `refresh_status()`, `unlock_door()`, `sync_time()`, `create_day_pass_pin()` (lowest free `uid`, default group), and `delete_user()`. |
 | `adms_manager.py` | Resizes/encodes phone selfies (`prepare_biophoto_b64`, max `600px` JPEG) and manages the ZKTeco ADMS command queue (`DATA UPDATE USERINFO`, `DATA UPDATE BIOPHOTO`, `DATA DELETE USERINFO`). |
 | `alerts.py` | Plays Windows `winsound` melodies + PowerShell `System.Speech` voice announcements, repeats unacknowledged alerts, saves JPEG snapshots to `alerts/`, and sends Telegram/LINE/Webhook alerts. |
 | `sip_listener.py` | Lightweight UDP `:5060` SIP listener that replies `180 Ringing` to SenseFace 3A `INVITE` packets and fires a `"Doorbell Call from SenseFace 3A"` alert. |
@@ -55,7 +55,7 @@ The **PMS Walk-in Auto Pass System** eliminates missed walk-in guests at the Zen
 1. Guest stands at the glass entrance door (`>= 15s`) without unlocking.
 2. `CCTVWatcher` captures a snapshot and triggers `AlertDispatcher`.
 3. Front Desk PC plays the selected **Alert Song + Voice**, flashes the **Alert Banner with Snapshot**, fires a **Desktop Notification**, and sends a **Telegram/LINE photo**.
-4. Staff clicks **🔓 Unlock Door Now** (`3s / 5s / 10s`) OR generates a **Walk-in Day Pass (`ID + 6-Digit PIN`)** (`group_id="1"`).
+4. Staff clicks **🔓 Unlock Door Now** (`3s / 5s / 10s`) OR generates a **Walk-in Day Pass (`ID + 6-Digit PIN`)**.
 5. On SenseFace 3A keypad: Guest enters **`ID` → `OK` → `PIN` → `OK`**.
 
 ### Phase 2: Phone Selfie Auto-Face Pass (`/enroll` & PMS Webhook)
