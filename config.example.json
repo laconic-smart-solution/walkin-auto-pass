@@ -1,0 +1,41 @@
+{
+  "server_port": 8095,
+  "senseface": {
+    "ip": "192.168.23.121",
+    "port": 4370,
+    "comm_key": 0,
+    "timeout_sec": 5,
+    "default_unlock_sec": 3
+  },
+  "cctv": {
+    "name": "CCTV 4 - Entrance Glass Door",
+    "active_source": "cctv4",
+    "rtsp_url": "rtsp://USER:PASSWORD@192.168.23.15:554/live/ch0",
+    "senseface_rtsp_url": "rtsp://USER:PASSWORD@192.168.23.121:8554/live/ch0",
+    "backup_rtsp_url": "rtsp://USER:PASSWORD@192.168.23.159:554/live/ch0",
+    "flip_180": true,
+    "entrance_roi": [0.28, 0.25, 0.72, 0.44],
+    "wait_threshold_sec": 15,
+    "alert_cooldown_sec": 60,
+    "min_person_area_ratio": 0.08,
+    "min_person_height_ratio": 0.28
+  },
+  "sip": {
+    "enabled": true,
+    "port": 5060
+  },
+  "alerts": {
+    "windows_sound_and_voice": true,
+    "sound_profile": "hotel_bell",
+    "custom_sound_path": "",
+    "repeat_until_ack": true,
+    "repeat_interval_sec": 20,
+    "max_repeats": 4,
+    "voice_message": "Welcome alert! A guest is waiting at the entrance.",
+    "telegram_bot_token": "",
+    "telegram_chat_id": "",
+    "line_channel_access_token": "",
+    "line_to_id": "",
+    "custom_webhook_url": ""
+  }
+}

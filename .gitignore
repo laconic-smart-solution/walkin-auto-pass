@@ -1,0 +1,18 @@
+# Build & compiled artifacts
+build/
+dist/
+dist_new/
+dist.zip
+__pycache__/
+*.pyc
+*.pyo
+*.exe
+
+# Runtime & sensitive files
+config.json
+alerts/
+day_passes.json
+adms_queue.json
+*.jpg
+*.png
+*.log
