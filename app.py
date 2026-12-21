@@ -607,6 +607,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .btn-xs { padding:4px 8px; font-size:.75rem; border-radius:6px; }
   .pager { display:flex; justify-content:flex-end; align-items:center; gap:8px; margin-top:8px; font-size:.75rem; color:var(--muted); }
   .pager:empty { display:none; }
+  input.invalid { border-color:#ef4444 !important; box-shadow:0 0 0 2px rgba(239,68,68,.35); }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   input, select {
     background:#0f172a; border:1px solid var(--border); color:var(--text);
@@ -739,14 +740,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <h2>🎫 Walk-in Day Pass Auto-PIN &amp; Face
         <select id="pass-filter" style="padding:4px 8px;font-size:.78rem;" onchange="pages.passes=0; rerender('passes')" title="Which passes to list">
           <option value="active" selected>Active</option>
-          <option value="removed">Removed</option>
+          <option value="removed">Archived</option>
           <option value="all">All</option>
         </select>
       </h2>
       <div class="row" style="margin-bottom:8px;">
-        <input id="guest-name" class="grow" placeholder="Guest Name (e.g. Walk-in John)">
+        <input id="guest-name" class="grow" placeholder="Guest Name * (required, e.g. John Smith)" required maxlength="40" aria-required="true"
+               oninput="this.classList.remove('invalid'); document.getElementById('name-err').textContent='';"
+               onkeydown="if (event.key === 'Enter') createPass();">
         <button id="push-btn" class="btn btn-primary" onclick="createPass()">Generate &amp; Push</button>
       </div>
+      <div id="name-err" class="small" style="color:#f87171;"></div>
       <div id="pin-result" class="small"></div>
       <div class="small" style="margin-top:4px;">On SenseFace 3A keypad: Enter <b>ID</b> → OK → Enter <b>PIN</b> → OK</div>
       <table style="margin-top:10px;">
@@ -1057,16 +1061,16 @@ function renderPasses() {
   const list = lastPasses.filter(p => filter === 'all' || (filter === 'removed' ? p.removed : !p.removed));
   const nActive = lastPasses.filter(p => !p.removed).length;
   const sel = document.getElementById('pass-filter');
-  sel.options[0].text = `Active (${nActive})`; sel.options[1].text = `Removed (${lastPasses.length - nActive})`; sel.options[2].text = `All (${lastPasses.length})`;
-  const empty = filter === 'removed' ? 'No removed passes' : (filter === 'active' ? 'No active passes' : 'No walk-in passes created');
+  sel.options[0].text = `Active (${nActive})`; sel.options[1].text = `Archived (${lastPasses.length - nActive})`; sel.options[2].text = `All (${lastPasses.length})`;
+  const empty = filter === 'removed' ? 'No archived passes' : (filter === 'active' ? 'No active passes' : 'No walk-in passes created');
     renderPaged('passes', 'pass-tbody', list, 5, empty, p =>
       `<tr>
-        <td>${esc(p.name)}${p.removed ? ' <span class="small">(Removed)</span>' : (p.expired ? ' <span class="small" title="Expired: removing from device…">(Exp, removing…)</span>' : '')}</td>
+        <td>${esc(p.name)}${p.removed ? ' <span class="small">(Archived)</span>' : (p.expired ? ' <span class="small" title="Expired: removing from device…">(Exp, removing…)</span>' : '')}</td>
         <td><b>${esc(p.user_id || p.uid || '-')}</b></td>
-        <td class="pin-box" style="font-size:.92rem">${esc(p.pin)}</td>
+        <td class="pin-box" style="font-size:.92rem;${p.removed ? 'opacity:.4;text-decoration:line-through;' : ''}">${esc(p.pin)}</td>
         <td>${p.has_face ? '🤳 Face+PIN' : (p.synced ? '✅ PIN' : '⚠️')}</td>
         <td class="row" style="gap:4px;">
-          <button class="btn btn-ghost btn-xs" data-id="${esc(p.user_id || p.uid)}" data-pin="${esc(p.pin)}" onclick="copyPass(this.dataset.id, this.dataset.pin)">Copy</button>
+          ${p.removed ? `<span class="small" title="PIN removed from SenseFace 3A">${esc(p.removed_at || 'archived')}</span>` : `<button class="btn btn-ghost btn-xs" data-id="${esc(p.user_id || p.uid)}" data-pin="${esc(p.pin)}" onclick="copyPass(this.dataset.id, this.dataset.pin)">Copy</button>`}
           ${(!p.removed && p.user_id) ? `<button class="btn btn-danger btn-xs" data-user-id="${esc(p.user_id)}" onclick="deletePass(this.dataset.userId)">Del</button>` : ''}
         </td>
       </tr>`
@@ -1189,7 +1193,14 @@ async function unlockDoor(ack) {
 async function createPass() {
   const btn = document.getElementById('push-btn');
   await guarded('daypass', [btn], 'Pushing...', async () => {
-    const name = document.getElementById('guest-name').value || 'WalkIn Guest';
+    const input = document.getElementById('guest-name');
+    const name = input.value.trim();
+    if (!name) {
+      input.classList.add('invalid');
+      document.getElementById('name-err').textContent = '⚠️ Guest name is required';
+      input.focus();
+      return;
+    }
     const r = await fetch('/api/daypass', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
     const d = await r.json();
     if (!r.ok) {
@@ -1517,7 +1528,10 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json(200 if ok else 502, {"ok": ok, "message": msg})
 
     def _handle_daypass(self, data: dict):
-        guest_name = str(data.get("name") or "WalkIn Guest").strip()[:40] or "WalkIn Guest"
+        guest_name = str(data.get("name") or "").strip()[:40]
+        if not guest_name:
+            self._send_json(400, {"ok": False, "error": "Guest name is required"})
+            return
         ok, info = senseface.create_day_pass_pin(guest_name, clean_pin(data.get("pin")))
         now_dt = datetime.now()
         start_s = now_dt.strftime("%Y-%m-%d %H:%M:%S")
